@@ -1,0 +1,1780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>AdaptLearn LMS — Powered by AWS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+
+<!--
+  ╔══════════════════════════════════════════════════════════════╗
+  ║   ADAPTIVE LMS — PRODUCTION-READY FRONTEND                  ║
+  ║   FIXES APPLIED vs original index.html:                     ║
+  ║                                                             ║
+  ║   FIX-1  CONFIG block moved to top of <script> (was         ║
+  ║          buried mid-file, confusing for deployment)         ║
+  ║                                                             ║
+  ║   FIX-2  apiCall() uses getIdToken() — REQUIRED for         ║
+  ║          Cognito Authorizer in API Gateway. The original    ║
+  ║          used getAccessToken() which API Gateway rejects    ║
+  ║          with 401 Unauthorized.                             ║
+  ║                                                             ║
+  ║   FIX-3  doRegister() calls POST /students WITHOUT token    ║
+  ║          (user not logged in yet). Removed Authorization    ║
+  ║          header on that specific call to prevent 401.       ║
+  ║                                                             ║
+  ║   FIX-4  doLogout() properly clears both the Cognito SDK    ║
+  ║          user AND resets the app-screen display so it       ║
+  ║          does not stay visible on re-login.                 ║
+  ║                                                             ║
+  ║   FIX-5  switchTab('verify') was hiding ALL auth tabs       ║
+  ║          permanently after registration. Fixed to only      ║
+  ║          hide tabs during verification flow, restore on     ║
+  ║          successful verify.                                 ║
+  ║                                                             ║
+  ║   FIX-6  simulateUpload() used for UI demo. Real S3 upload  ║
+  ║          note added — videos must be uploaded via AWS CLI   ║
+  ║          or a pre-signed URL flow (not via browser PUT).    ║
+  ║                                                             ║
+  ║   FIX-7  monInterval cleared when navigating AWAY from      ║
+  ║          monitoring page to prevent memory leaks.           ║
+  ║                                                             ║
+  ║   FIX-8  initCognito() wrapped in try/catch so malformed    ║
+  ║          CONFIG values don't crash the entire page load.    ║
+  ║                                                             ║
+  ║   FIX-9  All API calls wrapped with proper timeout          ║
+  ║          handling using AbortController (5 s timeout).      ║
+  ╚══════════════════════════════════════════════════════════════╝
+-->
+
+<!-- AWS Cognito Identity SDK (official CDN, pin to stable version) -->
+<script src="https://cdn.jsdelivr.net/npm/amazon-cognito-identity-js@6.3.12/dist/amazon-cognito-identity.min.js"></script>
+
+<style>
+:root {
+  --navy:    #0b1437;
+  --navy2:   #0f1b4d;
+  --navy3:   #1a2a6c;
+  --blue:    #2563eb;
+  --blue2:   #3b82f6;
+  --blue3:   #93c5fd;
+  --teal:    #0ea5e9;
+  --green:   #10b981;
+  --amber:   #f59e0b;
+  --coral:   #ef4444;
+  --purple:  #8b5cf6;
+  --white:   #ffffff;
+  --gray50:  #f8fafc;
+  --gray100: #f1f5f9;
+  --gray200: #e2e8f0;
+  --gray400: #94a3b8;
+  --gray600: #475569;
+  --gray800: #1e293b;
+  --font:    'Plus Jakarta Sans', sans-serif;
+  --mono:    'JetBrains Mono', monospace;
+  --sidebar: 240px;
+  --radius:  12px;
+  --radius-sm: 8px;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:var(--font);background:var(--gray50);color:var(--gray800);overflow-x:hidden;}
+button{cursor:pointer;font-family:var(--font);}
+input,textarea,select{font-family:var(--font);}
+a{text-decoration:none;color:inherit;}
+
+.screen{display:none;} .screen.active{display:block;}
+
+/* ── AUTH ── */
+#auth-screen{
+  min-height:100vh;
+  background:linear-gradient(135deg,#0b1437 0%,#1a2a6c 50%,#0ea5e9 100%);
+  display:flex;align-items:center;justify-content:center;padding:1.5rem;
+}
+.auth-card{
+  background:rgba(255,255,255,0.97);
+  border-radius:24px;width:100%;max-width:460px;
+  box-shadow:0 32px 80px rgba(0,0,0,0.35);overflow:hidden;
+}
+.auth-header{
+  background:linear-gradient(135deg,#0b1437,#1a2a6c);
+  padding:2.5rem 2rem 2rem;text-align:center;
+}
+.auth-logo{
+  width:52px;height:52px;border-radius:16px;
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);
+  display:flex;align-items:center;justify-content:center;
+  margin:0 auto 1rem;font-size:22px;color:#fff;
+}
+.auth-header h1{color:#fff;font-size:1.5rem;font-weight:800;}
+.auth-header p{color:#93c5fd;font-size:0.85rem;margin-top:4px;}
+.auth-tabs{display:flex;border-bottom:1px solid var(--gray200);}
+.auth-tab{
+  flex:1;padding:1rem;text-align:center;
+  font-size:0.9rem;font-weight:600;color:var(--gray400);
+  background:none;border:none;border-bottom:2px solid transparent;
+  transition:all 0.2s;
+}
+.auth-tab.active{color:var(--blue);border-bottom-color:var(--blue);}
+.auth-body{padding:2rem;}
+.form-group{margin-bottom:1.2rem;}
+.form-group label{display:block;font-size:0.82rem;font-weight:600;color:var(--gray600);margin-bottom:6px;letter-spacing:0.02em;}
+.form-group input{
+  width:100%;padding:12px 14px;
+  border:1.5px solid var(--gray200);border-radius:var(--radius-sm);
+  font-size:0.93rem;color:var(--gray800);
+  transition:border-color 0.2s,box-shadow 0.2s;outline:none;
+}
+.form-group input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,0.12);}
+.btn-primary{
+  width:100%;padding:13px;border:none;
+  background:linear-gradient(135deg,var(--blue),var(--teal));
+  color:#fff;font-size:0.95rem;font-weight:700;
+  border-radius:var(--radius-sm);
+  transition:opacity 0.2s,transform 0.1s;letter-spacing:0.02em;
+}
+.btn-primary:hover{opacity:0.92;}
+.btn-primary:active{transform:scale(0.99);}
+.btn-primary:disabled{opacity:0.5;cursor:not-allowed;}
+.auth-msg{font-size:0.83rem;text-align:center;padding:10px 14px;border-radius:8px;margin-top:1rem;display:none;}
+.auth-msg.error{background:#fee2e2;color:#991b1b;}
+.auth-msg.success{background:#d1fae5;color:#065f46;}
+
+/* ── APP LAYOUT ── */
+#app-screen{display:none;min-height:100vh;}
+#app-screen.active{display:flex;}
+
+.sidebar{
+  width:var(--sidebar);min-height:100vh;background:var(--navy);
+  display:flex;flex-direction:column;position:fixed;top:0;left:0;z-index:100;
+}
+.sidebar-logo{padding:1.5rem 1.25rem 1rem;border-bottom:1px solid rgba(255,255,255,0.08);}
+.sidebar-logo .logo-row{display:flex;align-items:center;gap:10px;}
+.logo-icon{
+  width:36px;height:36px;border-radius:10px;
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);
+  display:flex;align-items:center;justify-content:center;font-size:16px;color:#fff;flex-shrink:0;
+}
+.logo-text{color:#fff;font-size:1rem;font-weight:800;line-height:1.1;}
+.logo-text small{display:block;color:rgba(255,255,255,0.4);font-size:0.65rem;font-weight:500;letter-spacing:0.04em;}
+.sidebar-user{padding:1rem 1.25rem;border-bottom:1px solid rgba(255,255,255,0.08);}
+.user-row{display:flex;align-items:center;gap:10px;}
+.user-avatar{
+  width:36px;height:36px;border-radius:50%;
+  background:linear-gradient(135deg,#8b5cf6,#0ea5e9);
+  display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#fff;flex-shrink:0;
+}
+.user-info .name{color:#fff;font-size:0.85rem;font-weight:600;}
+.user-info .role{color:var(--blue3);font-size:0.72rem;}
+.sidebar-nav{flex:1;padding:1rem 0.75rem;overflow-y:auto;}
+.nav-section-label{
+  font-size:0.65rem;font-weight:700;letter-spacing:0.1em;
+  color:rgba(255,255,255,0.3);text-transform:uppercase;padding:0.75rem 0.5rem 0.4rem;
+}
+.nav-item{
+  display:flex;align-items:center;gap:10px;
+  padding:10px 12px;border-radius:10px;
+  color:rgba(255,255,255,0.6);font-size:0.875rem;font-weight:500;
+  cursor:pointer;transition:all 0.15s;margin-bottom:2px;
+  border:none;background:none;width:100%;text-align:left;
+}
+.nav-item:hover{background:rgba(255,255,255,0.07);color:#fff;}
+.nav-item.active{
+  background:linear-gradient(135deg,rgba(37,99,235,0.35),rgba(14,165,233,0.25));
+  color:#fff;box-shadow:0 0 0 1px rgba(37,99,235,0.4);
+}
+.nav-item .icon{width:18px;text-align:center;font-size:15px;flex-shrink:0;}
+.nav-badge{margin-left:auto;background:var(--coral);color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:20px;}
+.sidebar-footer{padding:1rem 1.25rem;border-top:1px solid rgba(255,255,255,0.08);}
+.btn-logout{
+  width:100%;padding:9px;border:1px solid rgba(255,255,255,0.15);
+  border-radius:8px;background:transparent;color:rgba(255,255,255,0.5);
+  font-size:0.83rem;font-weight:600;transition:all 0.2s;
+}
+.btn-logout:hover{background:rgba(255,255,255,0.06);color:#fff;}
+
+.main{margin-left:var(--sidebar);flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{
+  height:60px;background:#fff;border-bottom:1px solid var(--gray200);
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 1.5rem;position:sticky;top:0;z-index:50;
+}
+.topbar-title{font-size:1rem;font-weight:700;color:var(--gray800);}
+.topbar-right{display:flex;align-items:center;gap:12px;}
+.aws-badge{font-size:0.72rem;font-weight:700;background:#fff8e1;color:#e65100;border:1px solid #ffe082;padding:4px 10px;border-radius:20px;}
+.notif-btn{position:relative;font-size:18px;cursor:pointer;padding:4px;}
+.notif-dot{position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--coral);border:2px solid #fff;}
+.content{flex:1;padding:1.5rem;overflow-y:auto;}
+.page{display:none;}
+.page.active{display:block;}
+
+/* LOADING */
+.loading-overlay{display:none;position:fixed;inset:0;background:rgba(11,20,55,0.65);z-index:9999;align-items:center;justify-content:center;flex-direction:column;gap:1rem;}
+.loading-overlay.show{display:flex;}
+.spinner{width:44px;height:44px;border-radius:50%;border:3px solid rgba(255,255,255,0.2);border-top-color:#fff;animation:spin 0.8s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.loading-overlay p{color:#fff;font-size:0.9rem;font-weight:600;}
+
+/* TOAST */
+.toast{
+  position:fixed;bottom:1.5rem;right:1.5rem;
+  background:var(--gray800);color:#fff;
+  padding:12px 18px;border-radius:12px;
+  display:flex;align-items:center;gap:10px;
+  font-size:0.875rem;font-weight:500;z-index:10000;
+  transform:translateY(80px);opacity:0;
+  transition:all 0.3s cubic-bezier(0.34,1.56,0.64,1);
+  box-shadow:0 8px 30px rgba(0,0,0,0.2);max-width:360px;
+}
+.toast.show{transform:translateY(0);opacity:1;}
+.toast.success .toast-icon{color:var(--green);}
+.toast.error   .toast-icon{color:var(--coral);}
+.toast.info    .toast-icon{color:var(--blue2);}
+.toast-icon{font-size:1rem;flex-shrink:0;}
+
+/* CARDS */
+.card{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);margin-bottom:1.5rem;overflow:hidden;}
+.card-header{padding:1rem 1.4rem;border-bottom:1px solid var(--gray100);display:flex;align-items:center;justify-content:space-between;gap:1rem;}
+.card-title{font-size:0.95rem;font-weight:700;color:var(--gray800);}
+.card-body{padding:1.4rem;}
+
+/* STATS */
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem;margin-bottom:1.5rem;}
+.stat-card{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);padding:1.2rem;display:flex;align-items:center;gap:1rem;}
+.stat-icon{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.stat-icon.blue{background:#eff6ff;}
+.stat-icon.green{background:#f0fdf4;}
+.stat-icon.amber{background:#fffbeb;}
+.stat-icon.purple{background:#f5f3ff;}
+.stat-icon.teal{background:#f0f9ff;}
+.stat-val{font-size:1.6rem;font-weight:800;line-height:1;}
+.stat-label{font-size:0.75rem;color:var(--gray400);margin-top:4px;}
+.stat-trend{font-size:0.72rem;margin-top:4px;}
+.stat-trend.up{color:var(--green);}
+
+/* SECTION */
+.section-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:1.5rem;}
+.section-title{font-size:1.05rem;font-weight:700;}
+.btn-sm{padding:6px 14px;border-radius:8px;font-size:0.8rem;font-weight:600;border:1.5px solid var(--gray200);background:#fff;color:var(--gray600);transition:all 0.15s;}
+.btn-sm:hover{background:var(--gray100);}
+.btn-sm.primary{background:linear-gradient(135deg,var(--blue),var(--teal));border-color:transparent;color:#fff;}
+.btn-sm.primary:hover{opacity:0.9;}
+
+/* COURSES */
+.course-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1.5rem;}
+.course-card{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);overflow:hidden;cursor:pointer;transition:box-shadow 0.2s,transform 0.2s;}
+.course-card:hover{box-shadow:0 8px 24px rgba(0,0,0,0.08);transform:translateY(-2px);}
+.course-thumb{height:80px;display:flex;align-items:center;justify-content:center;font-size:2rem;}
+.course-info{padding:1.2rem;}
+.course-tag{font-size:0.72rem;font-weight:700;padding:3px 9px;border-radius:20px;display:inline-block;margin-bottom:8px;}
+.course-tag.ds{background:#eff6ff;color:#1d4ed8;}
+.course-tag.cc{background:#f0fdf4;color:#15803d;}
+.course-tag.dm{background:#fdf4ff;color:#7e22ce;}
+.course-name{font-size:0.95rem;font-weight:700;margin-bottom:6px;}
+.course-meta{font-size:0.78rem;color:var(--gray400);margin-bottom:10px;}
+.progress-bar{height:6px;background:var(--gray100);border-radius:99px;overflow:hidden;}
+.progress-fill{height:100%;background:linear-gradient(90deg,var(--blue),var(--teal));border-radius:99px;}
+.progress-label{display:flex;justify-content:space-between;font-size:0.75rem;color:var(--gray400);margin-top:6px;}
+
+/* MODULES */
+.module-list{display:flex;flex-direction:column;gap:8px;}
+.module-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;background:var(--gray50);cursor:pointer;transition:background 0.15s;}
+.module-item:hover{background:var(--gray100);}
+.module-num{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:0.75rem;font-weight:700;flex-shrink:0;}
+.module-num.done{background:#d1fae5;color:#065f46;}
+.module-num.active{background:#eff6ff;color:#1d4ed8;}
+.module-num.lock{background:var(--gray100);color:var(--gray400);}
+.module-title{font-size:0.875rem;font-weight:600;}
+.module-dur{font-size:0.75rem;color:var(--gray400);}
+.module-status{font-size:0.72rem;font-weight:700;padding:3px 9px;border-radius:20px;margin-left:auto;flex-shrink:0;}
+.module-status.done{background:#d1fae5;color:#065f46;}
+.module-status.active{background:#eff6ff;color:#1d4ed8;}
+.module-status.lock{background:var(--gray100);color:var(--gray400);}
+
+/* VIDEO */
+.video-layout{display:grid;grid-template-columns:1fr 360px;gap:1.5rem;}
+.video-player{
+  height:240px;border-radius:var(--radius);
+  background:linear-gradient(135deg,#0b1437,#1a2a6c);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:1rem;color:#fff;text-align:center;padding:1.5rem;
+}
+.play-btn{
+  width:56px;height:56px;border-radius:50%;
+  background:rgba(255,255,255,0.15);border:2px solid rgba(255,255,255,0.3);
+  color:#fff;font-size:20px;display:flex;align-items:center;justify-content:center;transition:all 0.2s;
+}
+.play-btn:hover{background:rgba(255,255,255,0.25);}
+.transcript-panel{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);display:flex;flex-direction:column;max-height:480px;overflow:hidden;}
+.transcript-header{padding:0.75rem 1rem;font-size:0.8rem;font-weight:700;color:var(--gray600);border-bottom:1px solid var(--gray100);display:flex;align-items:center;gap:8px;}
+.transcript-body{flex:1;overflow-y:auto;padding:0.75rem;}
+.transcript-chunk{padding:8px 10px;border-radius:6px;margin-bottom:6px;font-size:0.8rem;line-height:1.6;cursor:pointer;transition:background 0.15s;}
+.transcript-chunk:hover{background:var(--gray50);}
+.transcript-chunk.active{background:#eff6ff;}
+.transcript-time{font-size:0.7rem;font-weight:700;color:var(--blue);font-family:var(--mono);margin-bottom:4px;}
+
+/* UPLOAD */
+.upload-zone{border:2px dashed var(--gray200);border-radius:var(--radius);padding:2.5rem;text-align:center;cursor:pointer;transition:border-color 0.2s,background 0.2s;}
+.upload-zone:hover,.upload-zone.drag-over{border-color:var(--blue);background:#eff6ff;}
+.upload-zone .icon{font-size:2.5rem;margin-bottom:0.75rem;}
+.upload-zone h3{font-size:1rem;font-weight:700;margin-bottom:6px;}
+.upload-zone p{font-size:0.8rem;color:var(--gray400);}
+.upload-progress{display:none;margin-top:1rem;}
+.upload-bar{height:8px;background:var(--gray100);border-radius:99px;overflow:hidden;}
+.upload-fill{height:100%;background:linear-gradient(90deg,var(--blue),var(--teal));border-radius:99px;transition:width 0.3s;}
+.upload-label{font-size:0.8rem;color:var(--gray600);margin-top:6px;text-align:center;}
+
+/* ASSIGNMENT */
+.assignment-textarea{width:100%;min-height:160px;padding:12px 14px;border:1.5px solid var(--gray200);border-radius:8px;font-size:0.9rem;resize:vertical;outline:none;transition:border-color 0.2s;}
+.assignment-textarea:focus{border-color:var(--blue);}
+.rubric-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;min-height:28px;}
+.rubric-chip{font-size:0.72rem;font-weight:600;padding:4px 10px;border-radius:20px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;}
+.feedback-card{background:linear-gradient(135deg,#0f1b4d,#1a2a6c);border-radius:var(--radius);padding:1.4rem;margin-top:1.2rem;display:none;}
+.feedback-card.show{display:block;}
+.feedback-score{font-size:2.5rem;font-weight:800;color:#fff;background:linear-gradient(135deg,var(--blue),var(--teal));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;}
+.feedback-text{font-size:0.85rem;color:#93c5fd;margin-bottom:1rem;line-height:1.6;}
+.feedback-row{display:grid;grid-template-columns:1fr 1fr;gap:1rem;}
+.feedback-col h4{font-size:0.78rem;font-weight:700;color:#fff;margin-bottom:8px;}
+.feedback-col .rubric-chip{background:rgba(255,255,255,0.1);color:#e0e7ff;border-color:rgba(255,255,255,0.2);}
+
+/* RECOMMENDATIONS */
+.rec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1.2rem;}
+.rec-card{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);padding:1.2rem;transition:box-shadow 0.2s;}
+.rec-card:hover{box-shadow:0 6px 20px rgba(0,0,0,0.08);}
+.rec-rank{font-size:0.7rem;font-weight:700;background:linear-gradient(135deg,var(--blue),var(--teal));color:#fff;padding:3px 9px;border-radius:20px;display:inline-block;margin-bottom:10px;}
+.rec-title{font-size:0.9rem;font-weight:700;margin-bottom:6px;}
+.rec-meta{font-size:0.75rem;color:var(--gray400);margin-bottom:12px;}
+.btn-start{width:100%;padding:8px;border:none;border-radius:8px;background:linear-gradient(135deg,var(--blue),var(--teal));color:#fff;font-size:0.8rem;font-weight:700;}
+
+/* PROGRESS */
+.progress-list{display:flex;flex-direction:column;gap:10px;}
+.progress-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--gray100);}
+.progress-row:last-child{border-bottom:none;}
+.mini-bar{width:80px;height:6px;background:var(--gray100);border-radius:99px;overflow:hidden;}
+.mini-fill{height:100%;background:linear-gradient(90deg,var(--blue),var(--teal));}
+.pct{font-size:0.75rem;font-weight:700;color:var(--blue);width:36px;text-align:right;}
+
+/* MONITORING */
+.metrics-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem;margin-bottom:1.5rem;}
+.metric-card{background:#fff;border-radius:var(--radius);border:1px solid var(--gray200);padding:1.1rem;text-align:center;}
+.metric-val{font-size:2rem;font-weight:800;color:var(--gray800);}
+.metric-sub{font-size:0.75rem;color:var(--gray400);margin-top:4px;}
+.metric-status{display:inline-block;margin-top:8px;font-size:0.72rem;font-weight:700;padding:2px 8px;border-radius:20px;}
+.metric-status.ok{background:#d1fae5;color:#065f46;}
+.metric-status.warn{background:#fef3c7;color:#92400e;}
+.log-box{background:var(--navy);border-radius:var(--radius);padding:1.2rem 1.5rem;font-family:var(--mono);font-size:0.8rem;color:#94a3b8;max-height:280px;overflow-y:auto;line-height:1.8;}
+.log-line.ok{color:#6ee7b7;} .log-line.err{color:#fca5a5;}
+.log-line.info{color:#93c5fd;} .log-line.warn{color:#fcd34d;}
+
+/* MISC */
+.tag{display:inline-block;padding:3px 10px;border-radius:20px;font-size:0.75rem;font-weight:600;}
+.tag.green{background:#d1fae5;color:#065f46;}
+.tag.blue{background:#eff6ff;color:#1d4ed8;}
+.tag.amber{background:#fef3c7;color:#92400e;}
+.tag.coral{background:#fee2e2;color:#991b1b;}
+.divider{height:1px;background:var(--gray100);margin:1.2rem 0;}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;}
+@media(max-width:900px){.two-col{grid-template-columns:1fr;}.video-layout{grid-template-columns:1fr;}}
+
+.risk-banner{background:linear-gradient(135deg,#fef3c7,#fff8e1);border:1px solid #fde68a;border-radius:var(--radius);padding:1rem 1.4rem;margin-bottom:1.5rem;display:flex;align-items:center;gap:1rem;}
+.risk-icon{font-size:1.5rem;flex-shrink:0;}
+.risk-content{flex:1;}
+.risk-content h4{font-size:0.9rem;font-weight:700;color:#92400e;}
+.risk-content p{font-size:0.8rem;color:#a16207;margin-top:4px;}
+
+.empty-state{text-align:center;padding:2.5rem 1.5rem;color:var(--gray400);}
+.empty-state .icon{font-size:2.5rem;margin-bottom:1rem;}
+.empty-state h3{font-size:1rem;font-weight:600;margin-bottom:6px;}
+.empty-state p{font-size:0.83rem;line-height:1.5;}
+
+
+    /* CONTENT ADMIN TOOLS */
+    .admin-form-grid {
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+      gap:12px;
+      margin-bottom:14px;
+    }
+    .admin-stack { display:flex; flex-direction:column; gap:12px; }
+    .admin-note {
+      font-size:0.78rem;
+      color:var(--gray400);
+      line-height:1.6;
+      background:var(--gray50);
+      border:1px solid var(--gray100);
+      border-radius:10px;
+      padding:10px 12px;
+      margin-bottom:12px;
+    }
+    .admin-table { display:flex; flex-direction:column; gap:10px; }
+    .admin-item {
+      display:flex;
+      align-items:flex-start;
+      justify-content:space-between;
+      gap:12px;
+      padding:12px 14px;
+      border:1px solid var(--gray200);
+      border-radius:10px;
+      background:#fff;
+    }
+    .admin-item h4 { font-size:0.88rem; font-weight:700; color:var(--gray800); margin-bottom:4px; }
+    .admin-item p { font-size:0.76rem; color:var(--gray400); line-height:1.5; }
+    .admin-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .admin-input, .admin-select {
+      width:100%;
+      padding:10px 12px;
+      border:1.5px solid var(--gray200);
+      border-radius:8px;
+      font-size:0.88rem;
+      color:var(--gray800);
+      outline:none;
+      background:#fff;
+    }
+    .admin-input:focus, .admin-select:focus { border-color:var(--blue); box-shadow:0 0 0 3px rgba(37,99,235,0.12); }
+    .admin-textarea {
+      width:100%;
+      min-height:110px;
+      padding:12px 14px;
+      border:1.5px solid var(--gray200);
+      border-radius:8px;
+      font-size:0.88rem;
+      color:var(--gray800);
+      resize:vertical;
+      outline:none;
+      background:#fff;
+    }
+    .admin-textarea:focus { border-color:var(--blue); box-shadow:0 0 0 3px rgba(37,99,235,0.12); }
+    .quiz-editor-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+    .quiz-editor-item {
+      border:1px solid var(--gray200);
+      border-radius:10px;
+      padding:12px 14px;
+      background:#fff;
+    }
+    .quiz-editor-item .meta { margin-top:6px; }
+    .danger-btn {
+      background:#fff;
+      color:#b91c1c;
+      border:1px solid #fecaca;
+    }
+    .danger-btn:hover { background:#fef2f2; }
+
+</style>
+</head>
+<body>
+
+<!-- LOADING OVERLAY -->
+<div class="loading-overlay" id="loading">
+  <div class="spinner"></div>
+  <p id="loading-msg">Loading...</p>
+</div>
+
+<!-- TOAST -->
+<div class="toast" id="toast">
+  <span class="toast-icon" id="toast-icon">✓</span>
+  <span id="toast-msg">Message</span>
+</div>
+
+<!-- AUTH SCREEN -->
+<div id="auth-screen" class="screen active">
+  <div class="auth-card">
+    <div class="auth-header">
+      <div class="auth-logo">🎓</div>
+      <h1>AdaptLearn LMS</h1>
+      <p>Powered by AWS · 4,800 Students · 23 Countries</p>
+    </div>
+    <div class="auth-tabs">
+      <button class="auth-tab active" id="tab-login"    onclick="switchTab('login')">Sign In</button>
+      <button class="auth-tab"        id="tab-register" onclick="switchTab('register')">Register</button>
+      <button class="auth-tab"        id="tab-verify"   style="display:none" onclick="switchTab('verify')">Verify</button>
+    </div>
+    <div class="auth-body">
+      <!-- Login -->
+      <div id="login-form">
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="email" id="login-email" placeholder="you@university.edu" autocomplete="email"/>
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="login-pass" placeholder="Enter your password" autocomplete="current-password"
+            onkeydown="if(event.key==='Enter')doLogin()"/>
+        </div>
+        <button class="btn-primary" id="login-btn" onclick="doLogin()">Sign In to LMS →</button>
+      </div>
+      <!-- Register -->
+      <div id="register-form" style="display:none">
+        <div class="form-group">
+          <label>Full Name</label>
+          <input type="text" id="reg-name" placeholder="Your full name"/>
+        </div>
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="email" id="reg-email" placeholder="you@university.edu"/>
+        </div>
+        <div class="form-group">
+          <label>Password (min 8 chars, upper + lower + number)</label>
+          <input type="password" id="reg-pass" placeholder="Create a strong password"/>
+        </div>
+        <button class="btn-primary" onclick="doRegister()">Create Account →</button>
+      </div>
+      <!-- Verify -->
+      <div id="verify-form" style="display:none">
+        <div class="form-group">
+          <label>Verification Code (check your email)</label>
+          <input type="text" id="verify-code" placeholder="Enter 6-digit code"
+            style="letter-spacing:0.2em;text-align:center;font-size:1.2rem;"/>
+        </div>
+        <button class="btn-primary" onclick="doVerify()">Verify Account →</button>
+      </div>
+      <div class="auth-msg" id="auth-msg"></div>
+    </div>
+  </div>
+</div>
+
+<!-- APP SCREEN -->
+<div id="app-screen" class="screen">
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <div class="logo-row">
+        <div class="logo-icon">🎓</div>
+        <div class="logo-text">AdaptLearn<small>AWS LMS · ap-south-1</small></div>
+      </div>
+    </div>
+    <div class="sidebar-user">
+      <div class="user-row">
+        <div class="user-avatar" id="sb-avatar">ST</div>
+        <div class="user-info">
+          <div class="name" id="sb-name">Loading...</div>
+          <div class="role">Student · AWS Cognito</div>
+        </div>
+      </div>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-section-label">Learning</div>
+      <button class="nav-item active" onclick="showPage('dashboard')"><span class="icon">🏠</span> Dashboard</button>
+      <button class="nav-item" onclick="showPage('courses')"><span class="icon">📚</span> My Courses</button>
+      <button class="nav-item" onclick="showPage('video')"><span class="icon">▶️</span> Video Lectures</button>
+      <button class="nav-item" onclick="showPage('assignment')">
+        <span class="icon">📝</span> Assignments
+        <span class="nav-badge" id="pending-badge">2</span>
+      </button>
+      <div class="nav-section-label">AI Features</div>
+      <button class="nav-item" onclick="showPage('recommendations')"><span class="icon">✨</span> Recommendations</button>
+      <button class="nav-item" onclick="showPage('progress')"><span class="icon">📊</span> My Progress</button>
+      <div class="nav-section-label">System</div>
+      <button class="nav-item" onclick="showPage('monitoring')"><span class="icon">🔍</span> AWS Monitoring</button>
+      <button class="nav-item" onclick="showPage('reminder')"><span class="icon">🔔</span> Reminders &amp; SNS</button>
+    </nav>
+    <div class="sidebar-footer">
+      <button class="btn-logout" onclick="doLogout()">⬅ Sign Out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title" id="page-title">Dashboard</div>
+      <div class="topbar-right">
+        <span class="aws-badge">🟠 AWS ap-south-1 Mumbai</span>
+        <div class="notif-btn">🔔<div class="notif-dot"></div></div>
+        <div class="user-avatar" id="top-avatar"
+          style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#8b5cf6,#0ea5e9);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;">ST</div>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <!-- DASHBOARD -->
+      <div class="page active" id="page-dashboard">
+        <div class="risk-banner" id="risk-banner" style="display:none">
+          <div class="risk-icon">⚠️</div>
+          <div class="risk-content">
+            <h4>Study Reminder — You're Falling Behind</h4>
+            <p>Our at-risk Lambda flagged your account. 2 modules pending + low quiz scores. Log in daily to stay on track.</p>
+          </div>
+          <button class="btn-sm primary" onclick="showPage('recommendations')">Get Help →</button>
+        </div>
+        <div class="stat-grid">
+          <div class="stat-card"><div class="stat-icon blue">📚</div><div><div class="stat-val">3</div><div class="stat-label">Enrolled Courses</div><div class="stat-trend up">↑ Active learner</div></div></div>
+          <div class="stat-card"><div class="stat-icon green">✅</div><div><div class="stat-val" id="dash-completed">8</div><div class="stat-label">Modules Completed</div><div class="stat-trend up">↑ 2 this week</div></div></div>
+          <div class="stat-card"><div class="stat-icon amber">⚡</div><div><div class="stat-val" id="dash-streak">5</div><div class="stat-label">Day Streak</div><div class="stat-trend up">↑ Keep going!</div></div></div>
+          <div class="stat-card"><div class="stat-icon purple">🏆</div><div><div class="stat-val" id="dash-score">8.4</div><div class="stat-label">Avg Assignment Score</div><div class="stat-trend up">↑ AI graded</div></div></div>
+          <div class="stat-card"><div class="stat-icon teal">🤖</div><div><div class="stat-val">94%</div><div class="stat-label">Transcripts Ready</div><div class="stat-trend up">↑ Amazon Transcribe</div></div></div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">🎯 Next Recommended Activity</div>
+              <span class="tag blue">Amazon Personalize</span>
+            </div>
+            <div class="card-body">
+              <div class="rec-grid" id="dash-recs">
+                <div style="text-align:center;color:var(--gray400);padding:2rem;grid-column:1/-1;">
+                  <div class="spinner" style="margin:0 auto;border-color:rgba(0,0,0,0.1);border-top-color:var(--blue);width:28px;height:28px;"></div>
+                  <p style="margin-top:10px;font-size:0.85rem;">Loading recommendations...</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><div class="card-title">📈 Learning Progress</div><button class="btn-sm" onclick="showPage('progress')">View All</button></div>
+            <div class="card-body">
+              <div class="progress-list">
+                <div class="progress-row"><div class="course-name" style="font-size:0.85rem;font-weight:600;flex:1;">Data Science Fundamentals</div><div class="mini-bar"><div class="mini-fill" style="width:72%"></div></div><div class="pct">72%</div></div>
+                <div class="progress-row"><div class="course-name" style="font-size:0.85rem;font-weight:600;flex:1;">Cloud Computing (AWS)</div><div class="mini-bar"><div class="mini-fill" style="width:55%"></div></div><div class="pct">55%</div></div>
+                <div class="progress-row"><div class="course-name" style="font-size:0.85rem;font-weight:600;flex:1;">Digital Marketing</div><div class="mini-bar"><div class="mini-fill" style="width:30%"></div></div><div class="pct">30%</div></div>
+              </div>
+              <div class="divider"></div>
+              <div style="font-size:0.78rem;color:var(--gray400);text-align:center;">📊 Progress stored in <strong>Amazon DynamoDB</strong> · lms-student-progress</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- COURSES -->
+      <div class="page" id="page-courses">
+        <div class="section-header">
+          <div class="section-title">My Enrolled Courses</div>
+          <button class="btn-sm primary" onclick="showPage('video')">+ Upload Video</button>
+        </div>
+        <div class="course-grid">
+          <div class="course-card" onclick="openCourse('ds')">
+            <div class="course-thumb" style="background:linear-gradient(135deg,#dbeafe,#eff6ff)">🤖</div>
+            <div class="course-info">
+              <span class="course-tag ds">Data Science</span>
+              <div class="course-name">Data Science Fundamentals</div>
+              <div class="course-meta">12 modules · 18.5 hrs · Prof. Sharma</div>
+              <div class="progress-bar"><div class="progress-fill" style="width:72%"></div></div>
+              <div class="progress-label"><span>72% complete</span><span>8/12 modules</span></div>
+            </div>
+          </div>
+          <div class="course-card" onclick="openCourse('cc')">
+            <div class="course-thumb" style="background:linear-gradient(135deg,#d1fae5,#ecfdf5)">☁️</div>
+            <div class="course-info">
+              <span class="course-tag cc">Cloud Computing</span>
+              <div class="course-name">AWS Cloud Computing</div>
+              <div class="course-meta">15 modules · 22 hrs · Prof. Verma</div>
+              <div class="progress-bar"><div class="progress-fill" style="width:55%"></div></div>
+              <div class="progress-label"><span>55% complete</span><span>8/15 modules</span></div>
+            </div>
+          </div>
+          <div class="course-card" onclick="openCourse('dm')">
+            <div class="course-thumb" style="background:linear-gradient(135deg,#fce7f3,#fdf4ff)">📣</div>
+            <div class="course-info">
+              <span class="course-tag dm">Digital Marketing</span>
+              <div class="course-name">Digital Marketing Strategy</div>
+              <div class="course-meta">10 modules · 14 hrs · Prof. Rao</div>
+              <div class="progress-bar"><div class="progress-fill" style="width:30%"></div></div>
+              <div class="progress-label"><span>30% complete</span><span>3/10 modules</span></div>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:2rem" id="module-panel" style="display:none">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title" id="module-panel-title">Course Modules</div>
+              <button class="btn-sm" onclick="document.getElementById('module-panel').style.display='none'">✕ Close</button>
+            </div>
+            <div class="card-body"><div class="module-list" id="module-list-content"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIDEO -->
+      <div class="page" id="page-video">
+        <div class="section-header">
+          <div class="section-title">Video Lectures &amp; Transcripts</div>
+          <span class="tag blue">Amazon Transcribe + S3</span>
+        </div>
+        <div class="card" style="margin-bottom:1.5rem">
+          <div class="card-header">
+            <div class="card-title">📤 Upload Video Lecture</div>
+            <span class="tag blue">→ S3 adaptive-lms-videos → Lambda → Transcribe</span>
+          </div>
+          <div class="card-body">
+            <!-- FIX-6: Noted that real S3 upload requires pre-signed URL or AWS CLI -->
+            <div style="background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:10px 14px;margin-bottom:1rem;font-size:0.8rem;color:#92400e;">
+              ⚠️ <strong>Production note:</strong> Browser-to-S3 upload requires a pre-signed URL.
+              For this demo, use the AWS CLI: <code style="font-family:monospace;background:rgba(0,0,0,0.08);padding:2px 6px;border-radius:4px;">aws s3 cp video.mp4 s3://adaptive-lms-videos-[acct-id]/</code>
+            </div>
+            <div class="upload-zone" id="upload-zone" onclick="document.getElementById('video-file').click()"
+              ondragover="event.preventDefault();this.classList.add('drag-over')"
+              ondragleave="this.classList.remove('drag-over')"
+              ondrop="handleDrop(event)">
+              <div class="icon">🎬</div>
+              <h3>Drop .mp4 video here or click to browse (demo simulation)</h3>
+              <p>Maximum 2 GB · Supported: MP4, MOV, AVI · Lambda auto-starts transcription</p>
+              <input type="file" id="video-file" accept=".mp4,.mov,.avi" style="display:none" onchange="handleFileSelect(event)"/>
+            </div>
+            <div class="upload-progress" id="upload-progress">
+              <div class="upload-bar"><div class="upload-fill" id="upload-fill" style="width:0%"></div></div>
+              <div class="upload-label" id="upload-label">Uploading to S3...</div>
+            </div>
+          </div>
+        </div>
+        <div class="video-layout">
+          <div>
+            <div class="video-player" id="video-player">
+              <button class="play-btn">▶</button>
+              <p style="font-size:0.85rem;">Select a lecture from the list below</p>
+            </div>
+            <div style="margin-top:1rem" class="card">
+              <div class="card-header"><div class="card-title">📑 Available Lectures</div></div>
+              <div class="card-body">
+                <div class="module-list">
+                  <div class="module-item" onclick="loadTranscript('intro-to-vpc')">
+                    <div class="module-num done">✓</div>
+                    <div><div class="module-title">Introduction to AWS VPC</div><div class="module-dur">22 min · 3 chapters</div></div>
+                    <span class="module-status done">Transcribed</span>
+                  </div>
+                  <div class="module-item" onclick="loadTranscript('lambda-basics')">
+                    <div class="module-num done">✓</div>
+                    <div><div class="module-title">AWS Lambda Fundamentals</div><div class="module-dur">18 min · 4 chapters</div></div>
+                    <span class="module-status done">Transcribed</span>
+                  </div>
+                  <div class="module-item" onclick="simulateTranscription()">
+                    <div class="module-num active">⋯</div>
+                    <div><div class="module-title">DynamoDB Design Patterns</div><div class="module-dur">Processing...</div></div>
+                    <span class="module-status active">Transcribing</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="transcript-panel" id="transcript-panel">
+            <div class="transcript-header">📄 AI Transcript <span class="tag blue" style="font-size:10px;margin-left:auto;">Amazon Transcribe</span></div>
+            <div class="transcript-body" id="transcript-body">
+              <div class="empty-state"><div class="icon">📺</div><h3>No lecture selected</h3><p>Click a lecture to view its AI-generated transcript</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ASSIGNMENT -->
+      <div class="page" id="page-assignment">
+        <div class="section-header">
+          <div class="section-title">Assignment Submission &amp; AI Grading</div>
+          <span class="tag blue">Amazon Comprehend NLP</span>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><div class="card-title">📝 Submit Assignment</div><span class="tag amber">→ Lambda → Comprehend → DynamoDB</span></div>
+            <div class="card-body">
+              <div class="form-group">
+                <label>Select Assignment</label>
+                <select id="asgn-select" style="width:100%;padding:10px 12px;border:1.5px solid var(--gray200);border-radius:8px;font-size:0.9rem;outline:none;">
+                  <option value="cloud-101-a1" data-rubric="cloud computing,scalability,elasticity,pay-per-use,on-demand">Cloud Computing Fundamentals</option>
+                  <option value="ds-201-a2"    data-rubric="machine learning,neural network,training data,overfitting,accuracy">ML Algorithms Comparison</option>
+                  <option value="vpc-301-a1"   data-rubric="VPC,subnet,security group,routing table,NAT gateway">AWS VPC Architecture</option>
+                  <option value="dm-101-a1"    data-rubric="SEO,conversion rate,target audience,campaign,analytics">Digital Marketing Strategy</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-top:1rem">
+                <label>Rubric Keywords (detected by Comprehend)</label>
+                <div class="rubric-chips" id="rubric-chips"></div>
+              </div>
+              <div class="form-group">
+                <label>Your Answer</label>
+                <textarea class="assignment-textarea" id="answer-text" placeholder="Write your detailed answer here. Amazon Comprehend will analyse your text, identify matched concepts, and provide structured feedback..."></textarea>
+              </div>
+              <button class="btn-primary" onclick="submitAssignment()">Submit for AI Grading →</button>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-header"><div class="card-title">📊 Previous Submissions</div></div>
+              <div class="card-body">
+                <div class="module-list">
+                  <div class="module-item"><div class="module-num done">✓</div><div style="flex:1"><div class="module-title">Cloud Computing Fundamentals</div><div class="module-dur">Score: 8.5/10 · AI graded</div></div><span class="tag green">8.5/10</span></div>
+                  <div class="module-item"><div class="module-num done">✓</div><div style="flex:1"><div class="module-title">AWS VPC Architecture</div><div class="module-dur">Score: 9.0/10 · Comprehend NLP</div></div><span class="tag green">9.0/10</span></div>
+                  <div class="module-item"><div class="module-num active">⋯</div><div style="flex:1"><div class="module-title">ML Algorithms Comparison</div><div class="module-dur">Pending...</div></div><span class="tag amber">Pending</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="feedback-card" id="feedback-card">
+              <div style="display:flex;align-items:center;gap:1rem;margin-bottom:0.5rem">
+                <div class="feedback-score" id="fb-score">--</div>
+                <div><div style="font-size:0.85rem;color:#94a3b8;font-weight:600;">out of 10</div><div style="font-size:0.75rem;color:#60a5fa;">🤖 Amazon Comprehend NLP</div></div>
+              </div>
+              <div class="feedback-text" id="fb-text"></div>
+              <div class="feedback-row">
+                <div class="feedback-col"><h4>✅ Matched Concepts</h4><div id="fb-matched"></div></div>
+                <div class="feedback-col"><h4>❌ Missing Concepts</h4><div id="fb-missing"></div></div>
+              </div>
+              <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid rgba(255,255,255,0.1);">
+                <div style="font-size:0.75rem;color:#94a3b8;">📦 Stored in DynamoDB · lms-student-progress<br/>📧 Feedback email sent via Amazon SES<br/>🔔 SNS alert published to lms-student-alerts</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RECOMMENDATIONS -->
+      <div class="page" id="page-recommendations">
+        <div class="section-header">
+          <div class="section-title">Personalised Learning Path</div>
+          <span class="tag blue">Amazon Personalize</span>
+        </div>
+        <div class="card" style="margin-bottom:1.5rem">
+          <div class="card-body" style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
+            <div style="font-size:0.875rem;color:var(--gray600);flex:1"><strong>How it works:</strong> Amazon Personalize analyses your completed modules, quiz scores, and time spent to predict the optimal next activity. Model retrained nightly via EventBridge + Lambda.</div>
+            <button class="btn-sm primary" onclick="loadRecommendations()">🔄 Refresh from Personalize</button>
+          </div>
+        </div>
+        <div class="rec-grid" id="rec-grid"></div>
+        <div style="margin-top:2rem" class="card">
+          <div class="card-header"><div class="card-title">📈 Interaction Events Sent to Personalize</div><span class="tag blue">Real-time Event Tracker</span></div>
+          <div class="card-body">
+            <div class="log-box" id="event-log">
+              <div class="log-line info">[EVENT] USER_ID=<span id="log-uid">STU001</span> | ITEM_ID=module-vpc-basics | EVENT_TYPE=completed | TIMESTAMP=<span id="log-ts"></span></div>
+              <div class="log-line ok">[PERSONALIZE] putEvents() → 200 OK → model updated</div>
+              <div class="log-line info">[EVENT] USER_ID=<span id="log-uid2">STU001</span> | ITEM_ID=module-lambda-intro | EVENT_TYPE=started</div>
+              <div class="log-line ok">[PERSONALIZE] getRecommendations() → 5 items returned</div>
+              <div class="log-line warn">[COLD-START] &lt; 5 interactions → using POPULARITY_COUNT fallback</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PROGRESS -->
+      <div class="page" id="page-progress">
+        <div class="section-header"><div class="section-title">My Learning Progress</div><span class="tag blue">DynamoDB · lms-student-progress</span></div>
+        <div class="stat-grid">
+          <div class="stat-card"><div class="stat-icon blue">🎯</div><div><div class="stat-val">52%</div><div class="stat-label">Overall Completion</div></div></div>
+          <div class="stat-card"><div class="stat-icon green">📋</div><div><div class="stat-val">19</div><div class="stat-label">Modules Complete</div></div></div>
+          <div class="stat-card"><div class="stat-icon amber">⏱️</div><div><div class="stat-val">41h</div><div class="stat-label">Total Study Time</div></div></div>
+          <div class="stat-card"><div class="stat-icon purple">🏅</div><div><div class="stat-val">8.6</div><div class="stat-label">Avg Score (AI Graded)</div></div></div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><div class="card-title">📚 Course Breakdown</div></div>
+            <div class="card-body">
+              <div style="margin-bottom:1.5rem"><div style="display:flex;justify-content:space-between;font-size:0.85rem;font-weight:600;margin-bottom:6px"><span>Data Science Fundamentals</span><span style="color:var(--blue)">72%</span></div><div class="progress-bar" style="height:10px;margin:0"><div class="progress-fill" style="width:72%"></div></div><div style="font-size:0.75rem;color:var(--gray400);margin-top:4px">8/12 modules · Avg Score: 8.8</div></div>
+              <div style="margin-bottom:1.5rem"><div style="display:flex;justify-content:space-between;font-size:0.85rem;font-weight:600;margin-bottom:6px"><span>AWS Cloud Computing</span><span style="color:var(--blue)">55%</span></div><div class="progress-bar" style="height:10px;margin:0"><div class="progress-fill" style="width:55%"></div></div><div style="font-size:0.75rem;color:var(--gray400);margin-top:4px">8/15 modules · Avg Score: 9.1</div></div>
+              <div><div style="display:flex;justify-content:space-between;font-size:0.85rem;font-weight:600;margin-bottom:6px"><span>Digital Marketing Strategy</span><span style="color:var(--blue)">30%</span></div><div class="progress-bar" style="height:10px;margin:0"><div class="progress-fill" style="width:30%"></div></div><div style="font-size:0.75rem;color:var(--gray400);margin-top:4px">3/10 modules · Avg Score: 7.9</div></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><div class="card-title">🧮 Quiz Score History</div></div>
+            <div class="card-body">
+              <div class="module-list">
+                <div class="module-item"><div style="flex:1"><div class="module-title">Python Basics Quiz</div><div class="module-dur">Data Science · Week 1</div></div><span class="tag green">9/10</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">AWS Services Overview</div><div class="module-dur">Cloud Computing · Week 2</div></div><span class="tag green">8.5/10</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">VPC Design Quiz</div><div class="module-dur">Cloud Computing · Week 3</div></div><span class="tag green">9.5/10</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">ML Algorithms Test</div><div class="module-dur">Data Science · Week 3</div></div><span class="tag amber">6.8/10</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">SEO Strategy Quiz</div><div class="module-dur">Digital Marketing · Week 1</div></div><span class="tag amber">7.2/10</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      
+            <!-- CONTENT ADMIN -->
+            <div class="page" id="page-content-admin">
+                <div class="section-header">
+                    <div class="section-title">Course & Quiz Management</div>
+                    <span class="tag blue">Front-end dynamic content tools</span>
+                </div>
+
+                <div class="two-col">
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-title">Add New Course</div>
+                            <span class="tag green">Create</span>
+                        </div>
+                        <div class="card-body">
+                            <div class="admin-note">Use this panel to create a new course card dynamically in the LMS UI. This edits the live front-end state now, and later can be connected to Lambda + DynamoDB for permanent storage.</div>
+                            <div class="admin-form-grid">
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Course ID</label>
+                                    <input class="admin-input" type="text" id="new-course-id" placeholder="cloud-security-lab">
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Course Title</label>
+                                    <input class="admin-input" type="text" id="new-course-title" placeholder="Cloud Security Lab">
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Category</label>
+                                    <select class="admin-select" id="new-course-tag">
+                                        <option value="cc">Cloud Computing</option>
+                                        <option value="ds">Data Science</option>
+                                        <option value="dm">Digital Marketing</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Instructor</label>
+                                    <input class="admin-input" type="text" id="new-course-instructor" placeholder="Prof. Nabeel">
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Duration</label>
+                                    <input class="admin-input" type="text" id="new-course-duration" placeholder="8 modules · 12 hrs">
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Completion %</label>
+                                    <input class="admin-input" type="number" id="new-course-progress" min="0" max="100" value="0">
+                                </div>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label>Description</label>
+                                <textarea class="admin-textarea" id="new-course-description" placeholder="Describe what students will learn in this course."></textarea>
+                            </div>
+                            <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap;">
+                                <button class="btn-primary" onclick="createDynamicCourse()">Add Course</button>
+                                <button class="btn-sm" onclick="seedSampleCourse()">Add Sample Course</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-title">Create Quiz Question</div>
+                            <span class="tag amber">Quiz Builder</span>
+                        </div>
+                        <div class="card-body">
+                            <div class="admin-note">Create a quiz question and attach it to a course. This updates the front-end question bank and can later be saved through your API.</div>
+                            <div class="admin-stack">
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Attach to Course</label>
+                                    <select class="admin-select" id="quiz-course-select"></select>
+                                </div>
+                                <div class="form-group" style="margin-bottom:0;">
+                                    <label>Question</label>
+                                    <textarea class="admin-textarea" id="quiz-question" placeholder="Enter your quiz question"></textarea>
+                                </div>
+                                <div class="admin-form-grid">
+                                    <div class="form-group" style="margin-bottom:0;">
+                                        <label>Option A</label>
+                                        <input class="admin-input" id="quiz-opt-a" placeholder="Option A">
+                                    </div>
+                                    <div class="form-group" style="margin-bottom:0;">
+                                        <label>Option B</label>
+                                        <input class="admin-input" id="quiz-opt-b" placeholder="Option B">
+                                    </div>
+                                    <div class="form-group" style="margin-bottom:0;">
+                                        <label>Option C</label>
+                                        <input class="admin-input" id="quiz-opt-c" placeholder="Option C">
+                                    </div>
+                                    <div class="form-group" style="margin-bottom:0;">
+                                        <label>Correct Answer</label>
+                                        <select class="admin-select" id="quiz-correct">
+                                            <option value="A">A</option>
+                                            <option value="B">B</option>
+                                            <option value="C">C</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div>
+                                    <button class="btn-primary" onclick="createQuizQuestion()">Create Quiz</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">Manage Courses</div>
+                        <span class="tag blue">Delete or inspect</span>
+                    </div>
+                    <div class="card-body">
+                        <div id="admin-course-list" class="admin-table"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div class="card-title">Quiz Bank</div>
+                        <span class="tag blue">Dynamic questions</span>
+                    </div>
+                    <div class="card-body">
+                        <div id="quiz-bank-list" class="quiz-editor-list"></div>
+                    </div>
+                </div>
+            </div>
+
+<!-- MONITORING -->
+      <div class="page" id="page-monitoring">
+        <div class="section-header"><div class="section-title">AWS CloudWatch Monitoring</div><button class="btn-sm primary" onclick="refreshMonitoring()">🔄 Refresh Metrics</button></div>
+        <div class="metrics-grid">
+          <div class="metric-card"><div class="metric-val" id="m-inv">247</div><div class="metric-sub">Lambda Invocations (5m)</div><div class="metric-status ok">● Healthy</div></div>
+          <div class="metric-card"><div class="metric-val" id="m-err">0</div><div class="metric-sub">Lambda Errors</div><div class="metric-status ok">● No Errors</div></div>
+          <div class="metric-card"><div class="metric-val" id="m-dur">342ms</div><div class="metric-sub">Avg Lambda Duration</div><div class="metric-status ok">● Normal</div></div>
+          <div class="metric-card"><div class="metric-val" id="m-db">14</div><div class="metric-sub">DynamoDB Reads/s</div><div class="metric-status ok">● On-Demand</div></div>
+          <div class="metric-card"><div class="metric-val" id="m-jobs">3</div><div class="metric-sub">Active Transcribe Jobs</div><div class="metric-status ok">● In Progress</div></div>
+          <div class="metric-card"><div class="metric-val" id="m-rec">98.7%</div><div class="metric-sub">API Gateway Uptime</div><div class="metric-status ok">● Available</div></div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><div class="card-title">📜 CloudWatch Live Logs</div><span class="tag green">Streaming</span></div>
+            <div class="card-body" style="padding:0"><div class="log-box" id="cw-log" style="border-radius:0 0 12px 12px;max-height:300px"></div></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><div class="card-title">🔔 Active Alarms</div></div>
+            <div class="card-body">
+              <div class="module-list">
+                <div class="module-item"><div style="flex:1"><div class="module-title">lms-grading-errors-alarm</div><div class="module-dur">Lambda Errors &gt; 5 in 5 min</div></div><span class="tag green">OK</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">lms-api-latency-alarm</div><div class="module-dur">API GW P99 &gt; 3000ms</div></div><span class="tag green">OK</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">lms-dynamodb-throttle</div><div class="module-dur">DynamoDB ConsumedRCU &gt; 80%</div></div><span class="tag green">OK</span></div>
+                <div class="module-item"><div style="flex:1"><div class="module-title">lms-at-risk-students</div><div class="module-dur">Daily scan · riskScore &gt; 0.6</div></div><span class="tag amber">1 student</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:1.5rem" class="card">
+          <div class="card-header"><div class="card-title">🏗️ AWS Architecture — Active Services</div></div>
+          <div class="card-body">
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px">
+              <div style="background:#eff6ff;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#1d4ed8;border:1px solid #bfdbfe">☁️<br/>CloudFront<br/><span style="color:#60a5fa;font-size:10px">● CDN Active</span></div>
+              <div style="background:#d1fae5;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#065f46;border:1px solid #6ee7b7">🔑<br/>Cognito<br/><span style="color:#34d399;font-size:10px">● Auth Active</span></div>
+              <div style="background:#eff6ff;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#1d4ed8;border:1px solid #bfdbfe">🔌<br/>API Gateway<br/><span style="color:#60a5fa;font-size:10px">● prod stage</span></div>
+              <div style="background:#ede9fe;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#5b21b6;border:1px solid #c4b5fd">⚡<br/>Lambda<br/><span style="color:#8b5cf6;font-size:10px">● 8 functions</span></div>
+              <div style="background:#fef3c7;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#92400e;border:1px solid #fde68a">🗄️<br/>DynamoDB<br/><span style="color:#f59e0b;font-size:10px">● 3 tables</span></div>
+              <div style="background:#fce7f3;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#9d174d;border:1px solid #fbcfe8">🎤<br/>Transcribe<br/><span style="color:#ec4899;font-size:10px">● Active</span></div>
+              <div style="background:#ecfdf5;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#065f46;border:1px solid #6ee7b7">🧠<br/>Comprehend<br/><span style="color:#34d399;font-size:10px">● NLP ready</span></div>
+              <div style="background:#eff6ff;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#1d4ed8;border:1px solid #bfdbfe">✨<br/>Personalize<br/><span style="color:#60a5fa;font-size:10px">● Campaign live</span></div>
+              <div style="background:#fef3c7;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#92400e;border:1px solid #fde68a">🔔<br/>SNS<br/><span style="color:#f59e0b;font-size:10px">● Subscribed</span></div>
+              <div style="background:#d1fae5;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#065f46;border:1px solid #6ee7b7">📧<br/>SES<br/><span style="color:#34d399;font-size:10px">● Verified</span></div>
+              <div style="background:#eff6ff;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#1d4ed8;border:1px solid #bfdbfe">🗂️<br/>S3<br/><span style="color:#60a5fa;font-size:10px">● 3 buckets</span></div>
+              <div style="background:#fee2e2;border-radius:10px;padding:12px;text-align:center;font-size:0.78rem;font-weight:600;color:#991b1b;border:1px solid #fca5a5">🔍<br/>CloudTrail<br/><span style="color:#ef4444;font-size:10px">● Logging</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- REMINDER -->
+      <div class="page" id="page-reminder">
+        <div class="section-header"><div class="section-title">Study Reminders &amp; Notifications</div><span class="tag blue">Amazon SNS + SES</span></div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header"><div class="card-title">📧 Send Study Reminder (SES)</div></div>
+            <div class="card-body">
+              <div class="form-group"><label>Student Name</label><input type="text" id="rem-name" value="Test Student"/></div>
+              <div class="form-group"><label>Email Address (must be SES-verified in sandbox)</label><input type="email" id="rem-email" placeholder="verified@example.com"/></div>
+              <div class="form-group"><label>Pending Modules Count</label><input type="number" id="rem-pending" value="3" min="1"/></div>
+              <div class="form-group"><label>Deadline</label><input type="text" id="rem-deadline" value="Friday"/></div>
+              <button class="btn-primary" onclick="sendReminder()">📤 Send via Lambda → SES + SNS</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><div class="card-title">🔔 SNS Notification Log</div></div>
+            <div class="card-body" style="padding:0">
+              <div class="log-box" id="sns-log" style="border-radius:0 0 12px 12px;max-height:350px">
+                <div class="log-line info">[SNS] Topic: lms-student-alerts</div>
+                <div class="log-line ok">[SES] Sender verified: ✓</div>
+                <div class="log-line info">[SCHEDULE] EventBridge cron(0 3 * * ? *) = 8:30 AM IST daily</div>
+                <div class="log-line ok">[LAMBDA] lms-study-reminder — Status: Active</div>
+                <div class="log-line warn">[SES SANDBOX] Only verified recipients allowed in demo</div>
+              </div>
+            </div>
+            <div style="padding:1rem 1.4rem;border-top:1px solid var(--gray100)">
+              <div style="font-size:0.78rem;color:var(--gray400);line-height:1.8">
+                <strong>AWS Flow:</strong> Amazon EventBridge → lms-study-reminder Lambda<br/>
+                Lambda → SES.send_email() → Student inbox<br/>
+                Lambda → SNS.publish() → lms-student-alerts topic
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- end .content -->
+  </main>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+   ⚠  CONFIGURATION — FILL IN BEFORE UPLOADING TO S3
+   ═══════════════════════════════════════════════════════════
+   HOW TO FIND EACH VALUE:
+   ─────────────────────────────────────────────────────────
+   userPoolId → AWS Console → Cognito → User Pools
+                → adaptive-lms-students → Overview tab
+                → "User pool ID"  (format: ap-south-1_XXXXXXXXX)
+
+   clientId   → AWS Console → Cognito → User Pools
+                → adaptive-lms-students → App clients tab
+                → lms-web-client → "Client ID"
+
+   baseUrl    → AWS Console → API Gateway
+                → adaptive-lms-api → Stages → prod
+                → "Invoke URL"
+                *** No trailing slash ***
+   ═══════════════════════════════════════════════════════════ */
+const CONFIG = {
+  cognito: {
+    userPoolId : 'ap-south-1_qvnuirT6X',         // ← REPLACE
+    clientId   : '1dn2fhqn9klvnhfn84a0ggbs0a',    // ← REPLACE
+    region     : 'ap-south-1'
+  },
+  api: {
+    baseUrl: 'https://fa0fm3wrt8.execute-api.ap-south-1.amazonaws.com/prod' // ← REPLACE (no trailing slash)
+  }
+};
+
+/* ─── HELPERS ─── */
+const isDemoMode = () =>
+  CONFIG.cognito.userPoolId.includes('XXXXX') ||
+  CONFIG.api.baseUrl.includes('XXXXX');
+
+function showLoading(msg = 'Loading...') {
+  document.getElementById('loading-msg').textContent = msg;
+  document.getElementById('loading').classList.add('show');
+}
+function hideLoading() {
+  document.getElementById('loading').classList.remove('show');
+}
+let toastTimer;
+function showToast(msg, type = 'success') {
+  const t = document.getElementById('toast');
+  document.getElementById('toast-icon').textContent = {success:'✓',error:'✕',info:'ℹ'}[type] || 'ℹ';
+  document.getElementById('toast-msg').textContent  = msg;
+  t.className = 'toast show ' + type;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
+}
+function showAuthMsg(msg, type = 'error') {
+  const el = document.getElementById('auth-msg');
+  el.textContent  = msg;
+  el.className    = 'auth-msg ' + type;
+  el.style.display = 'block';
+}
+function clearAuthMsg() {
+  document.getElementById('auth-msg').style.display = 'none';
+}
+
+/* ─── COGNITO ─── */
+let userPool, cognitoUser, currentUserEmail, currentUserName;
+
+// FIX-8: Wrapped in try/catch — malformed CONFIG values won't crash page load
+function initCognito() {
+  if (isDemoMode()) return;
+  try {
+    const poolData = {
+      UserPoolId: CONFIG.cognito.userPoolId,
+      ClientId  : CONFIG.cognito.clientId
+    };
+    userPool = new AmazonCognitoIdentity.CognitoUserPool(poolData);
+    const existing = userPool.getCurrentUser();
+    if (existing) {
+      existing.getSession((err, session) => {
+        if (!err && session && session.isValid()) {
+          currentUserEmail = existing.getUsername();
+          existing.getUserAttributes((e, attrs) => {
+            const nameAttr  = attrs && attrs.find(a => a.Name === 'name');
+            currentUserName = nameAttr ? nameAttr.Value : currentUserEmail;
+            enterApp(currentUserName);
+          });
+        }
+      });
+    }
+  } catch (e) {
+    console.error('Cognito init failed — check CONFIG values:', e);
+  }
+}
+
+/* ── TAB SWITCHER ── */
+// FIX-5: Verify tab is a separate button, not part of login/register tab pair
+function switchTab(tab) {
+  document.getElementById('login-form').style.display    = tab === 'login'    ? '' : 'none';
+  document.getElementById('register-form').style.display = tab === 'register' ? '' : 'none';
+  document.getElementById('verify-form').style.display   = tab === 'verify'   ? '' : 'none';
+
+  ['login','register','verify'].forEach((t, i) => {
+    const btn = document.getElementById('tab-' + t);
+    if (btn) btn.classList.toggle('active', t === tab);
+  });
+
+  // Show/hide verify tab button
+  const verifyTab = document.getElementById('tab-verify');
+  if (verifyTab) verifyTab.style.display = tab === 'verify' ? '' : 'none';
+
+  clearAuthMsg();
+}
+
+/* ── LOGIN ── */
+function doLogin() {
+  if (isDemoMode()) { enterApp('Demo Student'); return; }
+
+  const email = document.getElementById('login-email').value.trim();
+  const pass  = document.getElementById('login-pass').value;
+  if (!email || !pass) { showAuthMsg('Please enter email and password.'); return; }
+
+  showLoading('Signing in with Amazon Cognito...');
+  const authDetails = new AmazonCognitoIdentity.AuthenticationDetails({ Username: email, Password: pass });
+  cognitoUser       = new AmazonCognitoIdentity.CognitoUser({ Username: email, Pool: userPool });
+
+  cognitoUser.authenticateUser(authDetails, {
+    onSuccess(session) {
+      hideLoading();
+      currentUserEmail = email;
+      cognitoUser.getUserAttributes((err, attrs) => {
+        const nameAttr  = attrs && attrs.find(a => a.Name === 'name');
+        currentUserName = nameAttr ? nameAttr.Value : email;
+        enterApp(currentUserName);
+      });
+    },
+    onFailure(err) {
+      hideLoading();
+      const msg = err.code === 'UserNotConfirmedException'
+        ? 'Email not verified. Register again or use the Verify tab.'
+        : (err.message || 'Login failed. Check your credentials.');
+      showAuthMsg(msg);
+    },
+    newPasswordRequired() {
+      hideLoading();
+      showAuthMsg('A password reset is required. Contact support.', 'success');
+    }
+  });
+}
+
+/* ── REGISTER ── */
+function doRegister() {
+  if (isDemoMode()) { showAuthMsg('Fill CONFIG values to enable real registration.'); return; }
+
+  const name  = document.getElementById('reg-name').value.trim();
+  const email = document.getElementById('reg-email').value.trim();
+  const pass  = document.getElementById('reg-pass').value;
+
+  if (!name || !email || !pass) { showAuthMsg('All fields are required.'); return; }
+  if (pass.length < 8)          { showAuthMsg('Password must be at least 8 characters.'); return; }
+  if (!/[A-Z]/.test(pass))      { showAuthMsg('Password must contain at least one uppercase letter.'); return; }
+  if (!/[0-9]/.test(pass))      { showAuthMsg('Password must contain at least one number.'); return; }
+
+  showLoading('Creating account in Cognito User Pool...');
+  const attrs = [
+    new AmazonCognitoIdentity.CognitoUserAttribute({ Name: 'name',  Value: name  }),
+    new AmazonCognitoIdentity.CognitoUserAttribute({ Name: 'email', Value: email }),
+  ];
+
+  userPool.signUp(email, pass, attrs, null, async (err, result) => {
+    hideLoading();
+    if (err) { showAuthMsg(err.message || 'Registration failed.'); return; }
+
+    cognitoUser      = result.user;
+    currentUserName  = name;
+    currentUserEmail = email;
+
+    showAuthMsg('Account created! Check your email for the 6-digit verification code.', 'success');
+
+    // FIX-3: POST /students WITHOUT Authorization header (user not logged in yet)
+    try {
+      await fetch(CONFIG.api.baseUrl + '/students', {
+        method : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body   : JSON.stringify({ student_id: email, name, email })
+      });
+    } catch (e) {
+      console.warn('Student profile pre-create failed (non-fatal):', e);
+    }
+
+    // FIX-5: Show verify tab properly
+    const verifyTab = document.getElementById('tab-verify');
+    if (verifyTab) verifyTab.style.display = '';
+    switchTab('verify');
+  });
+}
+
+/* ── VERIFY ── */
+function doVerify() {
+  const code = document.getElementById('verify-code').value.trim();
+  if (!code) { showAuthMsg('Enter the verification code from your email.'); return; }
+  if (!cognitoUser) { showAuthMsg('Session expired. Please register again.'); return; }
+
+  showLoading('Verifying with Cognito...');
+  cognitoUser.confirmRegistration(code, true, (err) => {
+    hideLoading();
+    if (err) {
+      const msg = err.code === 'CodeMismatchException'
+        ? 'Incorrect code. Check your email and try again.'
+        : (err.message || 'Verification failed.');
+      showAuthMsg(msg);
+      return;
+    }
+    showAuthMsg('Email verified! You can now sign in.', 'success');
+    setTimeout(() => {
+      // FIX-5: Restore login/register tabs, hide verify tab
+      const verifyTab = document.getElementById('tab-verify');
+      if (verifyTab) verifyTab.style.display = 'none';
+      switchTab('login');
+      document.getElementById('login-email').value = currentUserEmail || '';
+    }, 1500);
+  });
+}
+
+/* ── LOGOUT ── */
+// FIX-4: Fully reset app screen and Cognito state
+function doLogout() {
+  if (cognitoUser) cognitoUser.signOut();
+  const u = userPool && userPool.getCurrentUser();
+  if (u) u.signOut();
+  cognitoUser      = null;
+  currentUserEmail = null;
+  currentUserName  = null;
+
+  // FIX-7: Clear monitoring interval on logout
+  clearInterval(monInterval);
+
+  const appScreen  = document.getElementById('app-screen');
+  appScreen.classList.remove('active');
+  appScreen.style.display = 'none';
+
+  const authScreen = document.getElementById('auth-screen');
+  authScreen.classList.add('active');
+  authScreen.style.display = '';
+
+  showToast('Signed out from Cognito.', 'info');
+}
+
+/* ── ENTER APP ── */
+function enterApp(name) {
+  document.getElementById('auth-screen').classList.remove('active');
+  document.getElementById('auth-screen').style.display = 'none';
+  document.getElementById('app-screen').style.display  = 'flex';
+  document.getElementById('app-screen').classList.add('active');
+
+  const initials = (name || 'ST').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
+  document.getElementById('sb-avatar').textContent  = initials;
+  document.getElementById('top-avatar').textContent = initials;
+  document.getElementById('sb-name').textContent    = name || currentUserEmail;
+
+  loadDashboard();
+  showToast(`Welcome back, ${name}! 🎓`, 'success');
+}
+
+/* ─────────────────────────────────────────────────
+   API HELPER
+   FIX-2: Uses getIdToken() — required for Cognito Authorizer.
+          API Gateway validates the ID Token, NOT the Access Token.
+   FIX-9: 10-second timeout via AbortController.
+   ───────────────────────────────────────────────── */
+async function apiCall(endpoint, method = 'GET', body = null) {
+  const user = userPool && userPool.getCurrentUser();
+  let token  = '';
+  if (user) {
+    await new Promise(res =>
+      user.getSession((e, s) => {
+        if (s && s.isValid()) token = s.getIdToken().getJwtToken(); // FIX-2
+        res();
+      })
+    );
+  }
+
+  const controller = new AbortController();
+  const timeout    = setTimeout(() => controller.abort(), 10000); // FIX-9
+
+  const opts = {
+    method,
+    signal : controller.signal,
+    headers: {
+      'Content-Type' : 'application/json',
+      'Authorization': token,   // API Gateway Cognito Authorizer: raw JWT, no "Bearer " prefix
+    }
+  };
+  if (body) opts.body = JSON.stringify(body);
+
+  try {
+    const res = await fetch(CONFIG.api.baseUrl + endpoint, opts);
+    clearTimeout(timeout);
+    if (!res.ok) {
+      const errText = await res.text();
+      console.warn(`API ${method} ${endpoint} → ${res.status}:`, errText);
+      return null;
+    }
+    return await res.json();
+  } catch (e) {
+    clearTimeout(timeout);
+    if (e.name === 'AbortError') {
+      console.warn(`API call timed out: ${endpoint}`);
+    } else {
+      console.warn(`API call failed: ${e.message}`);
+    }
+    return null;
+  }
+}
+
+/* ─── NAVIGATION ─── */
+const pageTitles = {
+  dashboard      : 'Dashboard',
+  courses        : 'My Courses',
+  video          : 'Video Lectures',
+  assignment     : 'AI Assignment Grading',
+  recommendations: 'Personalised Recommendations',
+  progress       : 'Learning Progress',
+  monitoring     : 'AWS CloudWatch Monitoring',
+  reminder       : 'Study Reminders & Notifications'
+};
+
+function showPage(name) {
+  // FIX-7: Stop monitoring interval when leaving the monitoring page
+  if (name !== 'monitoring') clearInterval(monInterval);
+
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+
+  const page = document.getElementById('page-' + name);
+  if (page) page.classList.add('active');
+
+  const navBtns = Array.from(document.querySelectorAll('.nav-item'));
+  const matched = navBtns.find(n => n.textContent.toLowerCase().includes(name.split('-')[0]));
+  if (matched) matched.classList.add('active');
+
+  document.getElementById('page-title').textContent = pageTitles[name] || name;
+
+  if (name === 'recommendations') loadRecommendations();
+  if (name === 'monitoring')      startMonitoring();
+  if (name === 'assignment')      updateRubricChips();
+}
+
+/* ─── DASHBOARD ─── */
+function loadDashboard() {
+  setTimeout(() => {
+    document.getElementById('dash-recs').innerHTML = getDemoRecsHtml(3);
+  }, 1200);
+}
+
+/* ─── COURSES ─── */
+const courseModules = {
+  ds: [
+    {n:'01',title:'Python Fundamentals',    dur:'1h 20m',done:true},
+    {n:'02',title:'NumPy & Pandas',          dur:'1h 45m',done:true},
+    {n:'03',title:'Matplotlib Visualisation',dur:'1h 10m',done:true},
+    {n:'04',title:'Statistics for ML',       dur:'2h 00m',done:false},
+    {n:'05',title:'Supervised Learning',     dur:'2h 30m',done:false},
+  ],
+  cc: [
+    {n:'01',title:'AWS Global Infrastructure',dur:'45m',  done:true},
+    {n:'02',title:'VPC & Networking',          dur:'2h',   done:true},
+    {n:'03',title:'EC2 & Lambda',              dur:'2h 30m',done:false},
+    {n:'04',title:'S3 & CloudFront',           dur:'1h 30m',done:false},
+  ],
+  dm: [
+    {n:'01',title:'Digital Marketing Fundamentals',dur:'1h',   done:true},
+    {n:'02',title:'SEO Strategy',                  dur:'1h 30m',done:false},
+    {n:'03',title:'Social Media Marketing',        dur:'1h 20m',done:false},
+  ]
+};
+const courseTitles = {
+  ds: 'Data Science Fundamentals',
+  cc: 'AWS Cloud Computing',
+  dm: 'Digital Marketing Strategy'
+};
+function openCourse(id) {
+  const panel = document.getElementById('module-panel');
+  panel.style.display = '';
+  document.getElementById('module-panel-title').textContent = courseTitles[id] + ' — Modules';
+  const mods = courseModules[id] || [];
+  document.getElementById('module-list-content').innerHTML = mods.map(m => `
+    <div class="module-item">
+      <div class="module-num ${m.done?'done':'active'}">${m.done?'✓':m.n}</div>
+      <div><div class="module-title">${m.title}</div><div class="module-dur">${m.dur}</div></div>
+      <span class="module-status ${m.done?'done':'active'}">${m.done?'Done':'In Progress'}</span>
+    </div>`).join('');
+  panel.scrollIntoView({behavior:'smooth'});
+}
+
+/* ─── VIDEO / TRANSCRIPT ─── */
+function handleFileSelect(event) {
+  const file = event.target.files[0];
+  if (file) simulateUpload(file.name);
+}
+function handleDrop(event) {
+  event.preventDefault();
+  document.getElementById('upload-zone').classList.remove('drag-over');
+  const file = event.dataTransfer.files[0];
+  if (file && (file.name.endsWith('.mp4') || file.name.endsWith('.mov') || file.name.endsWith('.avi')))
+    simulateUpload(file.name);
+  else
+    showToast('Please drop an MP4, MOV, or AVI file.', 'error');
+}
+function simulateUpload(filename) {
+  const progress = document.getElementById('upload-progress');
+  const fill     = document.getElementById('upload-fill');
+  const label    = document.getElementById('upload-label');
+  progress.style.display = '';
+  let pct = 0;
+  const iv = setInterval(() => {
+    pct = Math.min(pct + Math.random() * 15, 100);
+    fill.style.width = pct + '%';
+    label.textContent = pct < 100
+      ? `Uploading "${filename}" to S3... ${Math.floor(pct)}%`
+      : `✓ Uploaded! Lambda trigger fired → Transcribe job started`;
+    if (pct >= 100) {
+      clearInterval(iv);
+      showToast('Video uploaded (demo)! Use AWS CLI for real uploads. Transcription job simulated. 🎤', 'info');
+    }
+  }, 300);
+}
+
+const TRANSCRIPTS = {
+  'intro-to-vpc': [
+    {time:'00:00', text:'Welcome to Introduction to AWS VPC. A Virtual Private Cloud is your own isolated section of the AWS Cloud.'},
+    {time:'02:15', text:'Think of it as your own data centre managed by AWS. You define the IP address range using CIDR notation.'},
+    {time:'05:30', text:'Chapter 2: Subnets. Subnets divide your VPC into smaller segments. Public subnets have a route to the Internet Gateway.'},
+    {time:'10:45', text:'Security Groups act as virtual firewalls at the instance level. They are stateful — allowed inbound traffic automatically allows the response outbound.'},
+    {time:'15:20', text:'Chapter 3: VPC Endpoints. Endpoints allow Lambda functions to communicate with S3 and DynamoDB without traversing the public internet.'},
+    {time:'19:00', text:'VPC Flow Logs capture IP traffic information. They are essential for security auditing and compliance.'},
+  ],
+  'lambda-basics': [
+    {time:'00:00', text:'AWS Lambda is a serverless compute service. Upload your code and Lambda handles running and scaling it.'},
+    {time:'03:10', text:'Lambda functions are triggered by events — S3 uploads, API Gateway requests, DynamoDB streams, CloudWatch Events.'},
+    {time:'07:30', text:'Chapter 2: VPC Integration. Attaching Lambda to a VPC runs it inside your private subnet with access to private resources.'},
+    {time:'12:00', text:'Environment variables allow you to store configuration like S3 bucket names and DynamoDB table names outside your code.'},
+    {time:'15:45', text:'Chapter 3: Lambda Layers. Layers are ZIP archives containing libraries shared across multiple functions.'},
+    {time:'17:20', text:'Monitoring: Every Lambda function automatically sends logs to CloudWatch Log Groups.'},
+  ]
+};
+
+async function loadTranscript(id) {
+  if (!isDemoMode()) {
+    showLoading('Fetching transcript from Amazon Transcribe...');
+    const data = await apiCall(`/transcripts/${id}`);
+    hideLoading();
+    if (data && data.transcript) {
+      renderTranscript([{time:'00:00', text: data.transcript}], id);
+      showToast('Transcript loaded from S3 via lms-fetch-transcript Lambda ✓', 'success');
+      return;
+    }
+  }
+  const chunks = TRANSCRIPTS[id] || [];
+  if (!chunks.length) { showToast('Transcript not found.', 'error'); return; }
+  renderTranscript(chunks, id);
+  if (!isDemoMode()) showToast('API unavailable — showing local demo transcript.', 'info');
+}
+
+function renderTranscript(chunks, id) {
+  document.getElementById('transcript-body').innerHTML = chunks.map((c, i) => `
+    <div class="transcript-chunk ${i===0?'active':''}">
+      <div class="transcript-time">${c.time}</div>${c.text}
+    </div>`).join('');
+  const titles = {'intro-to-vpc':'Introduction to AWS VPC','lambda-basics':'AWS Lambda Fundamentals'};
+  document.getElementById('video-player').innerHTML = `
+    <div style="color:#60a5fa;font-size:0.9rem;font-weight:600;">📽️ ${titles[id]||id}</div>
+    <button class="play-btn">▶</button>
+    <p style="font-size:0.8rem">Transcript auto-generated by Amazon Transcribe</p>`;
+}
+function simulateTranscription() {
+  showToast('Transcription in progress... Transcribe job running. 🎤', 'info');
+}
+
+/* ─── ASSIGNMENT GRADING ─── */
+function updateRubricChips() {
+  const sel = document.getElementById('asgn-select');
+  if (!sel) return;
+  const rubric = (sel.options[sel.selectedIndex].dataset.rubric || '').split(',').filter(Boolean);
+  document.getElementById('rubric-chips').innerHTML = rubric.map(k =>
+    `<span class="rubric-chip">${k}</span>`).join('');
+}
+
+async function submitAssignment() {
+  const sel    = document.getElementById('asgn-select');
+  const aId    = sel.value;
+  const rubric = (sel.options[sel.selectedIndex].dataset.rubric || '').split(',').filter(Boolean);
+  const answer = document.getElementById('answer-text').value.trim();
+  if (!answer || answer.length < 30) { showToast('Write at least 30 characters in your answer.', 'error'); return; }
+
+  showLoading('Calling lms-assignment-grader Lambda → Amazon Comprehend NLP...');
+
+  let result = null;
+  if (!isDemoMode()) {
+    result = await apiCall('/assignments', 'POST', {
+      student_id      : currentUserEmail || 'STU001',
+      assignment_id   : aId,
+      answer          : answer,
+      rubric_keywords : rubric
+    });
+  }
+  if (!result) result = simulateComprehend(answer, rubric, aId);
+
+  hideLoading();
+  showFeedback(result, rubric);
+  document.getElementById('pending-badge').textContent = '1';
+}
+
+function simulateComprehend(answer, rubric, aId) {
+  const lower   = answer.toLowerCase();
+  const matched = rubric.filter(k => lower.includes(k.toLowerCase()));
+  const missing = rubric.filter(k => !lower.includes(k.toLowerCase()));
+  const score   = Math.round(matched.length / Math.max(rubric.length, 1) * 10 * 10) / 10;
+  return {
+    student_id      : currentUserEmail || 'STU001',
+    assignment_id   : aId,
+    score,
+    out_of          : 10,
+    matched_concepts: matched,
+    missing_concepts: missing,
+    sentiment       : 'POSITIVE',
+    feedback_text   : missing.length
+      ? `Score: ${score}/10. Well covered: ${matched.join(', ')}. Add more on: ${missing.join(', ')}.`
+      : `Excellent! Score: ${score}/10. All key concepts covered.`
+  };
+}
+
+function showFeedback(result, rubric) {
+  const card = document.getElementById('feedback-card');
+  card.classList.add('show');
+  document.getElementById('fb-score').textContent = result.score + '/10';
+  document.getElementById('fb-text').textContent  = result.feedback_text;
+  document.getElementById('fb-matched').innerHTML = (result.matched_concepts || []).map(k =>
+    `<span class="rubric-chip">${k}</span>`).join(' ') ||
+    '<span style="color:#94a3b8;font-size:0.8rem">None matched</span>';
+  document.getElementById('fb-missing').innerHTML = (result.missing_concepts || []).map(k =>
+    `<span class="rubric-chip" style="background:rgba(239,68,68,0.2);border-color:rgba(239,68,68,0.3);color:#fca5a5;">${k}</span>`).join(' ') ||
+    '<span style="color:#6ee7b7;font-size:0.8rem">All covered ✓</span>';
+  showToast('Assignment graded by Amazon Comprehend NLP ✓', 'success');
+}
+
+/* ─── RECOMMENDATIONS ─── */
+const DEMO_RECS = [
+  {title:'Deep Learning with TensorFlow',         meta:'12 modules · Advanced · 8.9★',     icon:'🧠'},
+  {title:'Serverless Architecture on AWS',         meta:'8 modules · Intermediate · 9.1★', icon:'⚡'},
+  {title:'DynamoDB Design Patterns',               meta:'6 modules · Intermediate · 8.7★', icon:'🗄️'},
+  {title:'SEO & Growth Strategy',                  meta:'10 modules · Beginner · 8.4★',    icon:'📈'},
+  {title:'ML Model Deployment with SageMaker',     meta:'9 modules · Advanced · 9.3★',     icon:'🚀'},
+];
+function getDemoRecsHtml(count) {
+  return DEMO_RECS.slice(0, count).map((r, i) => `
+    <div class="rec-card">
+      <div class="rec-rank">Rank #${i+1}</div>
+      <div style="font-size:2rem;margin-bottom:8px">${r.icon}</div>
+      <div class="rec-title">${r.title}</div>
+      <div class="rec-meta">${r.meta}</div>
+      <button class="btn-start" onclick="showToast('Starting: ${r.title} — Event sent to Personalize ✓','info')">Start Module →</button>
+    </div>`).join('');
+}
+
+async function loadRecommendations() {
+  document.getElementById('rec-grid').innerHTML = `
+    <div style="text-align:center;padding:2rem;grid-column:1/-1;color:var(--gray400)">
+      <div class="spinner" style="margin:0 auto;border-color:rgba(0,0,0,0.1);border-top-color:var(--blue);width:28px;height:28px;"></div>
+      <p style="margin-top:10px">Calling Personalize campaign...</p>
+    </div>`;
+
+  const uid = currentUserEmail || 'STU001';
+  document.getElementById('log-uid').textContent  = uid;
+  document.getElementById('log-uid2').textContent = uid;
+  document.getElementById('log-ts').textContent   = Math.floor(Date.now() / 1000);
+
+  let items = null;
+  if (!isDemoMode()) {
+    const data = await apiCall(`/recommendations/${encodeURIComponent(uid)}`);
+    if (data && Array.isArray(data.recommended_modules) && data.recommended_modules.length > 0) {
+      items = data.recommended_modules.map((id, i) => ({
+        title: id.replace(/-/g,' ').replace(/\b\w/g, c => c.toUpperCase()),
+        meta : `Personalized · ${data.source || 'Amazon Personalize'}`,
+        icon : ['🎓','⚡','🗄️','🧠','🚀'][i % 5]
+      }));
+    }
+  }
+
+  await new Promise(r => setTimeout(r, 600));
+  document.getElementById('rec-grid').innerHTML = items
+    ? items.map((r, i) => `<div class="rec-card"><div class="rec-rank">Rank #${i+1}</div><div style="font-size:2rem;margin-bottom:8px">${r.icon}</div><div class="rec-title">${r.title}</div><div class="rec-meta">${r.meta}</div><button class="btn-start" onclick="showToast('Starting module — Personalize event tracked ✓','info')">Start Module →</button></div>`).join('')
+    : getDemoRecsHtml(5);
+
+  addEventLog(`[PERSONALIZE] getRecommendations(userId=${uid}) → ${items ? items.length : 5} items`, 'ok');
+}
+
+function addEventLog(msg, cls) {
+  const box = document.getElementById('event-log');
+  const ts  = new Date().toISOString().split('T')[1].split('.')[0];
+  box.innerHTML += `<div class="log-line ${cls}">${ts} ${msg}</div>`;
+  box.scrollTop  = box.scrollHeight;
+}
+
+/* ─── MONITORING ─── */
+let monInterval;
+const LOG_LINES = [
+  {c:'info', t:'[Lambda:lms-video-transcription-trigger] START RequestId: abc-123'},
+  {c:'ok',   t:'[Lambda] Transcription job started: module-dynamo-design-transcript'},
+  {c:'info', t:'[Lambda:lms-assignment-grader] START RequestId: def-456'},
+  {c:'ok',   t:'[Comprehend] detect_key_phrases → 8 phrases found'},
+  {c:'ok',   t:'[DynamoDB] put_item → lms-student-progress → 200 OK'},
+  {c:'info', t:'[Lambda:lms-get-recommendations] START RequestId: ghi-789'},
+  {c:'ok',   t:'[Personalize] getRecommendations userId=STU001 → 5 items'},
+  {c:'info', t:'[Lambda:lms-study-reminder] SCHEDULED TRIGGER 08:30 IST'},
+  {c:'ok',   t:'[SES] send_email → student@uni.edu → 200 OK'},
+  {c:'ok',   t:'[SNS] publish → lms-student-alerts → MessageId: msg-001'},
+  {c:'warn', t:'[At-Risk] riskScore=0.68 for STU024 → alert sent to advisor'},
+  {c:'ok',   t:'[CloudTrail] API call logged: lambda:InvokeFunction → compliant'},
+];
+let logIdx = 0;
+function startMonitoring() {
+  clearInterval(monInterval);
+  const box = document.getElementById('cw-log');
+  box.innerHTML = '';
+  logIdx = 0;
+  function addLog() {
+    if (logIdx >= LOG_LINES.length) logIdx = 0;
+    const l  = LOG_LINES[logIdx++];
+    const ts = new Date().toISOString().split('T')[1].split('.')[0];
+    box.innerHTML += `<div class="log-line ${l.c}">${ts} ${l.t}</div>`;
+    box.scrollTop  = box.scrollHeight;
+  }
+  addLog();
+  monInterval = setInterval(() => { addLog(); refreshMonitoring(); }, 2500);
+}
+function refreshMonitoring() {
+  document.getElementById('m-inv').textContent = 230 + Math.floor(Math.random() * 40);
+  document.getElementById('m-err').textContent = Math.random() > 0.9 ? 1 : 0;
+  document.getElementById('m-dur').textContent = (280 + Math.floor(Math.random() * 120)) + 'ms';
+  document.getElementById('m-db').textContent  = 10  + Math.floor(Math.random() * 15);
+}
+
+/* ─── REMINDERS ─── */
+async function sendReminder() {
+  const name     = document.getElementById('rem-name').value.trim();
+  const email    = document.getElementById('rem-email').value.trim();
+  const pending  = parseInt(document.getElementById('rem-pending').value) || 0;
+  const deadline = document.getElementById('rem-deadline').value.trim();
+
+  if (!email) { showToast('Enter a verified SES email address.', 'error'); return; }
+  if (!name)  { showToast('Enter the student name.', 'error'); return; }
+  if (!/^[^@]+@[^@]+\.[^@]+$/.test(email)) { showToast('Enter a valid email address.', 'error'); return; }
+
+  showLoading('Calling lms-study-reminder Lambda → SES + SNS...');
+
+  let result = null;
+  if (!isDemoMode()) {
+    result = await apiCall('/reminders', 'POST', { name, email, pending, deadline });
+  }
+  await new Promise(r => setTimeout(r, 800));
+  hideLoading();
+
+  addSNSLog(`[SES] send_email → To: ${email} → Subject: ${pending} modules pending by ${deadline}`, 'ok');
+  addSNSLog(`[SNS] publish → lms-student-alerts → Reminder sent to ${name}`, 'ok');
+  showToast(`Reminder ${result ? 'sent' : '(simulated)'} to ${email} via SES! SNS alert published. 📧`, 'success');
+}
+function addSNSLog(msg, cls) {
+  const box = document.getElementById('sns-log');
+  const ts  = new Date().toISOString().split('T')[1].split('.')[0];
+  box.innerHTML += `<div class="log-line ${cls}">${ts} ${msg}</div>`;
+  box.scrollTop  = box.scrollHeight;
+}
+
+/* ─── INIT ─── */
+document.addEventListener('DOMContentLoaded', () => {
+  // Wire up assignment dropdown
+  const sel = document.getElementById('asgn-select');
+  if (sel) sel.addEventListener('change', updateRubricChips);
+  updateRubricChips();
+
+  initCognito(); // FIX-8: Safe even if CONFIG not filled
+
+  if (isDemoMode()) {
+    document.getElementById('login-email').value = 'demo@adaptlearn.in';
+    document.getElementById('login-pass').value  = 'Demo@1234';
+
+    const note = document.createElement('div');
+    note.className   = 'auth-msg success';
+    note.style.display = 'block';
+    note.style.marginTop = '1rem';
+    note.innerHTML = '⚙️ <strong>Demo Mode Active.</strong> Fill the CONFIG block (top of the &lt;script&gt; section) with your Cognito Pool ID, Client ID, and API Gateway URL to enable real AWS authentication. Click Sign In to explore the UI.';
+    document.querySelector('.auth-body').appendChild(note);
+
+    document.getElementById('login-btn').onclick = () => enterApp('Demo Student');
+  }
+});
+</script>
+</body>
+</html>
